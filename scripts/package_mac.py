@@ -303,7 +303,7 @@ def notarize_with_profile(path: Path, profile: str) -> None:
     run(["xcrun", "stapler", "staple", str(path)])
 
 
-def notarize_with_api_key(path: Path, key_path: Path, key_id: str, issuer: str) -> None:
+def notarize_with_api_key(path: Path, key_path: Path, key_id: str, issuer: str, staple: bool = True) -> None:
     run(
         [
             "xcrun",
@@ -319,7 +319,11 @@ def notarize_with_api_key(path: Path, key_path: Path, key_id: str, issuer: str) 
             "--wait",
         ]
     )
-    run(["xcrun", "stapler", "staple", str(path)])
+    # stapler only works on .app / .dmg / .pkg — not zip
+    if staple and path.suffix.lower() in {".app", ".dmg", ".pkg"}:
+        run(["xcrun", "stapler", "staple", str(path)])
+    elif path.is_dir() and path.suffix == ".app":
+        run(["xcrun", "stapler", "staple", str(path)])
 
 
 class CIKeychain:
@@ -524,8 +528,11 @@ def main() -> None:
         if signed and (api_key_path or profile):
             print("==> notarizing", flush=True)
             if api_key_path:
-                notarize_with_api_key(dmg, api_key_path, api_key_id, api_issuer)
-                notarize_with_api_key(zip_path, api_key_path, api_key_id, api_issuer)
+                # Notarize the DMG (primary download) and staple it.
+                notarize_with_api_key(dmg, api_key_path, api_key_id, api_issuer, staple=True)
+                # Also submit the app bundle path via a fresh zip so Gatekeeper can look up the ticket;
+                # staple the .app, then rebuild the zip (zips themselves cannot be stapled).
+                notarize_with_api_key(zip_path, api_key_path, api_key_id, api_issuer, staple=False)
             else:
                 notarize_with_profile(dmg, profile)
                 run(
