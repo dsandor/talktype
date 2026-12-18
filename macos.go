@@ -10,6 +10,7 @@ import "C"
 
 import (
 	"log"
+	"math"
 	"unsafe"
 )
 
@@ -61,23 +62,41 @@ func goOpenSettings() {
 	if appRef == nil {
 		return
 	}
-	cfg := appRef.cfg
-	showSettings(cfg.Hotkey, cfg.Output, cfg.Sounds, cfg.TrailingSpace)
+	cfg := appRef.conf()
+	chk, cout, cmodel := C.CString(cfg.Hotkey), C.CString(cfg.Output), C.CString(currentModelID(cfg))
+	defer C.free(unsafe.Pointer(chk))
+	defer C.free(unsafe.Pointer(cout))
+	defer C.free(unsafe.Pointer(cmodel))
+	C.tt_settings_show(chk, cout, cmodel, C.int(cfg.Threads), cbool(cfg.Sounds), cbool(cfg.TrailingSpace), cbool(cfg.Overlay))
+}
+
+// goAudioLevel feeds the overlay's level meter (called ~30x a second while listening).
+//
+//export goAudioLevel
+func goAudioLevel() C.float {
+	return C.float(math.Float32frombits(audioLevel.Load()))
 }
 
 //export goApplySettings
-func goApplySettings(hotkey, output *C.char, sounds, trailing C.int) {
+func goApplySettings(hotkey, output, model *C.char, threads, sounds, trailing, overlay C.int) {
 	if appRef == nil {
 		return
 	}
-	hk := C.GoString(hotkey)
-	out := C.GoString(output)
-	if err := appRef.applySettings(hk, out, sounds != 0, trailing != 0); err != nil {
+	s := uiSettings{
+		Hotkey:   C.GoString(hotkey),
+		Output:   C.GoString(output),
+		Model:    C.GoString(model),
+		Threads:  int(threads),
+		Sounds:   sounds != 0,
+		Trailing: trailing != 0,
+		Overlay:  overlay != 0,
+	}
+	if err := appRef.applySettings(s); err != nil {
 		log.Printf("settings: %v", err)
-		setStatus(stError, "Settings not saved — see log")
+		setStatus(stError, "Settings: "+err.Error())
 		return
 	}
-	log.Printf("settings saved — hotkey=%s output=%s", hk, out)
+	log.Printf("settings saved — hotkey=%s output=%s model=%s threads=%d", s.Hotkey, s.Output, s.Model, s.Threads)
 }
 
 func appInit() { C.tt_app_init() }
@@ -105,13 +124,7 @@ func setHotkey(code int, mask uint64) {
 	C.tt_set_hotkey(C.int(code), C.uint64_t(mask))
 }
 
-func showSettings(hotkey, output string, sounds, trailing bool) {
-	chk := C.CString(hotkey)
-	cout := C.CString(output)
-	defer C.free(unsafe.Pointer(chk))
-	defer C.free(unsafe.Pointer(cout))
-	C.tt_settings_show(chk, cout, cbool(sounds), cbool(trailing))
-}
+func setOverlayEnabled(on bool) { C.tt_set_overlay_enabled(cbool(on)) }
 
 func typeText(s string) {
 	cs := C.CString(s)

@@ -35,6 +35,11 @@ void tt_type_text(const char *utf8);          // synthesize unicode keystrokes
 void tt_paste_text(const char *utf8, int restoreMs); // clipboard + Cmd+V, then restore
 
 // Settings window: Go calls tt_settings_show with current values; Save calls back into Go.
-void tt_settings_show(const char *hotkey, const char *output, int sounds, int trailing);
+void tt_settings_show(const char *hotkey, const char *output, const char *model, int threads,
+                      int sounds, int trailing, int overlay);
+
+// Floating indicator near the top of the screen: live level bars while listening,
+// status text while transcribing / downloading. Driven by tt_set_status.
+void tt_set_overlay_enabled(int on);
 
 #endif

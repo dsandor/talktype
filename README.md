@@ -7,6 +7,8 @@ Push-to-talk dictation for macOS, written in Go. Hold a key, talk, let go. The t
 - **Hands-free mode:** double-tap the key to keep listening. Tap it once more to transcribe.
 - **Output:** pastes through the clipboard with ⌘V, then puts back what was on the clipboard before (images and files too). It works in terminals and CLIs. You can switch to `"output": "type"` to send synthetic keystrokes instead.
 - **Menu bar icon:** a mic that turns red while recording, orange in hands-free mode, and a waveform while transcribing.
+- **Floating indicator:** a small capsule under the menu bar shows live input levels while you talk and "Transcribing…" afterwards. Turn it off in Settings.
+- **Model picker:** choose Parakeet v2, Parakeet v3 or Whisper turbo in Settings. A model you don't have yet downloads in the app, and the switch happens without a restart.
 
 ## Install
 
@@ -16,16 +18,7 @@ Push-to-talk dictation for macOS, written in Go. Hold a key, talk, let go. The t
 2. Drag **TalkType** into Applications and open it
 3. Grant **Microphone**, **Input Monitoring**, and **Accessibility** (menu bar → **Settings…**)
 4. Quit from the menu bar and open TalkType again
-5. One-time model download (several hundred MB):
-
-```bash
-git clone https://github.com/dsandor/talktype.git && cd talktype
-./install.sh                 # English (Parakeet v2), recommended
-# ./install.sh parakeet-v3   # 25 European languages
-# ./install.sh whisper-turbo # 99 languages, slower
-```
-
-`install.sh` also rebuilds from source if you prefer that path end-to-end.
+5. On first launch TalkType downloads the default speech model (Parakeet v2, several hundred MB). Progress shows in the menu bar and in the floating indicator. Pick a different model any time in **Settings…**
 
 ### From source
 
@@ -75,6 +68,10 @@ Open **Settings…** from the menu bar icon to:
 - see **Microphone**, **Input Monitoring**, and **Accessibility** status (Granted ✓ or not)
 - click **Grant…** / **Open Settings** for each permission
 - pick a different **hotkey** and **output** mode (paste vs type)
+- pick the speech **model** (downloads on Save if it isn't on this Mac yet) and the number of inference **threads**
+- turn the start/stop **sounds**, the **trailing space** and the **floating indicator** on or off
+
+Hotkey, output and the checkboxes apply as soon as you save. A model or thread change loads in the background; the previous model keeps working until the new one is ready.
 
 After granting a permission that was missing, quit TalkType from the menu bar and reopen it so the grant sticks.
 
@@ -90,7 +87,8 @@ You can still edit `~/Library/Application Support/TalkType/config.json` by hand:
   "threads": 4,
   "sounds": true,
   "trailing_space": true,
-  "min_seconds": 0.3
+  "min_seconds": 0.3,
+  "overlay": true
 }
 ```
 
@@ -114,7 +112,8 @@ tail -f ~/Library/Logs/TalkType.log
 | `main.go` | push-to-talk state machine and the transcription worker |
 | `audio.go` | 16 kHz mono capture through miniaudio (malgo). The mic is only live while you hold the key. |
 | `stt.go` | sherpa-onnx offline recognizer for Parakeet or Whisper, with a warm-up at startup |
-| `bridge.m` | Cocoa menu bar, settings window, CGEventTap hotkey, clipboard paste and unicode typing |
+| `models.go` | the model list and the in-app downloader |
+| `bridge.m` | Cocoa menu bar, settings window, floating indicator, CGEventTap hotkey, clipboard paste and unicode typing |
 | `config.go` | config file and hotkey keycode table |
 | `scripts/package_mac.py` | build `.app`, Developer ID sign, notarize, DMG/ZIP |
 | `.github/workflows/release.yml` | tag `v*` → signed GitHub Release |

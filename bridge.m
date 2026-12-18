@@ -1,9 +1,11 @@
-// bridge.m — macOS glue: menu bar item, global push-to-talk tap, text injection, settings.
+// bridge.m — macOS glue: menu bar item, overlay pill, global push-to-talk tap, text injection, settings.
 // Compiled by cgo automatically (manual retain/release, no ARC).
 
 #import <Cocoa/Cocoa.h>
 #import <AVFoundation/AVFoundation.h>
 #import <ApplicationServices/ApplicationServices.h>
+#include <math.h>
+#include <string.h>
 #include <unistd.h>
 #include "bridge.h"
 #include "_cgo_export.h"
@@ -21,6 +23,7 @@
 - (void)permAX:(id)sender;
 - (void)saveSettings:(id)sender;
 - (void)refreshPerms;
+- (void)pillTick;
 @end
 
 static NSStatusItem *gItem = nil;
@@ -41,6 +44,9 @@ static NSPopUpButton *gHotkeyPop = nil;
 static NSPopUpButton *gOutputPop = nil;
 static NSButton *gSoundsChk = nil;
 static NSButton *gTrailingChk = nil;
+static NSPopUpButton *gModelPop = nil;
+static NSPopUpButton *gThreadsPop = nil;
+static NSButton *gOverlayChk = nil;
 static NSTimer *gPermTimer = nil;
 
 static NSImage *symbol(NSString *name) {
@@ -132,7 +138,7 @@ static void ensureSettingsWindow(void) {
     if (gSettingsWin) return;
 
     const CGFloat W = 420;
-    const CGFloat H = 420;
+    const CGFloat H = 560;
     NSRect rect = NSMakeRect(0, 0, W, H);
     gSettingsWin = [[NSWindow alloc] initWithContentRect:rect
                                                styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
@@ -217,6 +223,43 @@ static void ensureSettingsWindow(void) {
     [content addSubview:gOutputPop];
     y -= 36;
 
+    NSTextField *modelTitle = makeLabel(@"Model", YES);
+    [modelTitle setFrame:NSMakeRect(pad, y, 80, 20)];
+    [content addSubview:modelTitle];
+    [modelTitle release];
+
+    // Keep ids in sync with the models list in models.go.
+    gModelPop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(pad + 90, y - 4, 280, 26) pullsDown:NO];
+    [gModelPop addItemWithTitle:@"Parakeet v2 · English"];
+    [[gModelPop lastItem] setRepresentedObject:@"parakeet-v2"];
+    [gModelPop addItemWithTitle:@"Parakeet v3 · 25 languages"];
+    [[gModelPop lastItem] setRepresentedObject:@"parakeet-v3"];
+    [gModelPop addItemWithTitle:@"Whisper turbo · 99 languages"];
+    [[gModelPop lastItem] setRepresentedObject:@"whisper-turbo"];
+    [content addSubview:gModelPop];
+    y -= 30;
+
+    NSTextField *modelNote = makeLabel(@"A model that isn't on this Mac yet downloads when you save (several hundred MB). Progress shows in the menu bar.", NO);
+    [modelNote setFrame:NSMakeRect(pad + 92, y - 14, innerW - 92, 30)];
+    [modelNote setFont:[NSFont systemFontOfSize:11]];
+    [modelNote setTextColor:[NSColor secondaryLabelColor]];
+    [[modelNote cell] setWraps:YES];
+    [content addSubview:modelNote];
+    [modelNote release];
+    y -= 46;
+
+    NSTextField *thTitle = makeLabel(@"Threads", YES);
+    [thTitle setFrame:NSMakeRect(pad, y, 80, 20)];
+    [content addSubview:thTitle];
+    [thTitle release];
+
+    gThreadsPop = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(pad + 90, y - 4, 80, 26) pullsDown:NO];
+    for (NSString *n in @[@"1", @"2", @"4", @"6", @"8"]) {
+        [gThreadsPop addItemWithTitle:n];
+    }
+    [content addSubview:gThreadsPop];
+    y -= 36;
+
     gSoundsChk = [[NSButton alloc] initWithFrame:NSMakeRect(pad, y, innerW, 24)];
     [gSoundsChk setButtonType:NSButtonTypeSwitch];
     [gSoundsChk setTitle:@"Play sounds when recording starts and stops"];
@@ -227,6 +270,12 @@ static void ensureSettingsWindow(void) {
     [gTrailingChk setButtonType:NSButtonTypeSwitch];
     [gTrailingChk setTitle:@"Add trailing space after each dictation"];
     [content addSubview:gTrailingChk];
+    y -= 28;
+
+    gOverlayChk = [[NSButton alloc] initWithFrame:NSMakeRect(pad, y, innerW, 24)];
+    [gOverlayChk setButtonType:NSButtonTypeSwitch];
+    [gOverlayChk setTitle:@"Show floating indicator while listening"];
+    [content addSubview:gOverlayChk];
     y -= 40;
 
     NSButton *save = [[NSButton alloc] initWithFrame:NSMakeRect(W - pad - 100, pad - 4, 100, 32)];
@@ -237,6 +286,155 @@ static void ensureSettingsWindow(void) {
     [save setAction:@selector(saveSettings:)];
     [content addSubview:save];
     [save release];
+}
+
+// ---------------------------------------------------------------- overlay pill
+// A small floating capsule under the menu bar: live level bars while listening
+// (red = push-to-talk, orange = hands-free), status text while busy.
+
+#define TT_BARS 28
+#define TT_PILL_BARS 0
+#define TT_PILL_BARS_LOCKED 1
+#define TT_PILL_TEXT 2
+
+@interface TTPillView : NSView {
+@public
+    float levels[TT_BARS];
+    int mode;
+    NSString *text;
+}
+@end
+
+static NSDictionary *pillTextAttrs(void) {
+    return @{
+        NSFontAttributeName: [NSFont systemFontOfSize:13 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: [NSColor colorWithCalibratedWhite:0.88 alpha:1.0],
+    };
+}
+
+@implementation TTPillView
+- (BOOL)isOpaque { return NO; }
+- (void)dealloc {
+    [text release];
+    [super dealloc];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+    NSRect b = [self bounds];
+    CGFloat radius = b.size.height / 2;
+    [[NSColor colorWithCalibratedWhite:0.06 alpha:0.92] setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:b xRadius:radius yRadius:radius] fill];
+
+    if (mode == TT_PILL_TEXT) {
+        NSString *s = text ? text : @"";
+        NSDictionary *attrs = pillTextAttrs();
+        NSSize sz = [s sizeWithAttributes:attrs];
+        [s drawAtPoint:NSMakePoint(NSMidX(b) - sz.width / 2, NSMidY(b) - sz.height / 2) withAttributes:attrs];
+        return;
+    }
+
+    [(mode == TT_PILL_BARS_LOCKED ? [NSColor systemOrangeColor] : [NSColor systemRedColor]) setFill];
+    const CGFloat bw = 3, gap = 3;
+    CGFloat total = TT_BARS * bw + (TT_BARS - 1) * gap;
+    CGFloat x = NSMidX(b) - total / 2;
+    CGFloat maxH = b.size.height - 14;
+    for (int i = 0; i < TT_BARS; i++) {
+        CGFloat h = 3 + (maxH - 3) * levels[i];
+        NSRect r = NSMakeRect(x + i * (bw + gap), NSMidY(b) - h / 2, bw, h);
+        [[NSBezierPath bezierPathWithRoundedRect:r xRadius:1.5 yRadius:1.5] fill];
+    }
+}
+@end
+
+static NSPanel *gPill = nil;
+static TTPillView *gPillView = nil;
+static NSTimer *gPillTimer = nil;
+static int gOverlayOn = 1;
+
+static void pillStopTimer(void) {
+    if (gPillTimer) {
+        [gPillTimer invalidate];
+        gPillTimer = nil;
+    }
+}
+
+static void pillTickImpl(void) {
+    if (!gPillView) return;
+    float v = sqrtf(fmaxf(goAudioLevel(), 0.0f)) * 1.8f; // speech peaks are small; lift them
+    if (v > 1.0f) v = 1.0f;
+    memmove(gPillView->levels, gPillView->levels + 1, sizeof(float) * (TT_BARS - 1));
+    gPillView->levels[TT_BARS - 1] = v;
+    [gPillView setNeedsDisplay:YES];
+}
+
+static void ensurePill(void) {
+    if (gPill) return;
+    NSRect r = NSMakeRect(0, 0, 220, 36);
+    gPill = [[NSPanel alloc] initWithContentRect:r
+                                       styleMask:(NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel)
+                                         backing:NSBackingStoreBuffered
+                                           defer:NO];
+    [gPill setOpaque:NO];
+    [gPill setBackgroundColor:[NSColor clearColor]];
+    [gPill setHasShadow:YES];
+    [gPill setLevel:NSStatusWindowLevel];
+    [gPill setIgnoresMouseEvents:YES];
+    [gPill setHidesOnDeactivate:NO];
+    [gPill setReleasedWhenClosed:NO];
+    [gPill setCollectionBehavior:(NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                  NSWindowCollectionBehaviorFullScreenAuxiliary |
+                                  NSWindowCollectionBehaviorStationary |
+                                  NSWindowCollectionBehaviorIgnoresCycle)];
+    gPillView = [[TTPillView alloc] initWithFrame:r];
+    [gPill setContentView:gPillView];
+}
+
+// Main thread only. Called from tt_set_status with every status change.
+static void overlayUpdate(int state, NSString *label) {
+    BOOL bars = (state == TT_RECORDING || state == TT_LOCKED);
+    if (!gOverlayOn || !(bars || state == TT_BUSY)) {
+        pillStopTimer();
+        if (gPill) [gPill orderOut:nil];
+        return;
+    }
+    ensurePill();
+
+    CGFloat w = 220, h = 36;
+    if (bars) {
+        gPillView->mode = (state == TT_LOCKED) ? TT_PILL_BARS_LOCKED : TT_PILL_BARS;
+        if (!gPillTimer) {
+            memset(gPillView->levels, 0, sizeof(gPillView->levels));
+            gPillTimer = [NSTimer timerWithTimeInterval:1.0 / 30.0
+                                                 target:gDelegate
+                                               selector:@selector(pillTick)
+                                               userInfo:nil
+                                                repeats:YES];
+            [[NSRunLoop mainRunLoop] addTimer:gPillTimer forMode:NSRunLoopCommonModes];
+        }
+    } else {
+        pillStopTimer();
+        gPillView->mode = TT_PILL_TEXT;
+        [gPillView->text release];
+        gPillView->text = [label copy];
+        CGFloat tw = ceil([label sizeWithAttributes:pillTextAttrs()].width) + 44;
+        if (tw > w) w = tw;
+    }
+
+    NSScreen *screen = [NSScreen mainScreen];
+    if (!screen) screen = [[NSScreen screens] firstObject];
+    NSRect vf = [screen visibleFrame];
+    [gPill setFrame:NSMakeRect(NSMidX(vf) - w / 2, NSMaxY(vf) - h - 10, w, h) display:YES];
+    [gPillView setNeedsDisplay:YES];
+    [gPill orderFrontRegardless];
+}
+
+void tt_set_overlay_enabled(int on) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gOverlayOn = on;
+        if (!on) {
+            pillStopTimer();
+            if (gPill) [gPill orderOut:nil];
+        }
+    });
 }
 
 @implementation TTDelegate
@@ -279,11 +477,20 @@ static void ensureSettingsWindow(void) {
     if (!out) out = @"paste";
     int sounds = [gSoundsChk state] == NSControlStateValueOn ? 1 : 0;
     int trailing = [gTrailingChk state] == NSControlStateValueOn ? 1 : 0;
-    goApplySettings((char *)[hk UTF8String], (char *)[out UTF8String], sounds, trailing);
+    int overlay = [gOverlayChk state] == NSControlStateValueOn ? 1 : 0;
+    NSString *model = [[gModelPop selectedItem] representedObject];
+    if (!model) model = @"custom";
+    int threads = [[gThreadsPop titleOfSelectedItem] intValue];
+    if (threads < 1) threads = 4;
+    goApplySettings((char *)[hk UTF8String], (char *)[out UTF8String], (char *)[model UTF8String],
+                    threads, sounds, trailing, overlay);
     [gSettingsWin close];
 }
 - (void)refreshPerms {
     refreshPermissionUI();
+}
+- (void)pillTick {
+    pillTickImpl();
 }
 - (void)windowWillClose:(NSNotification *)notification {
     if (gPermTimer) {
@@ -293,13 +500,31 @@ static void ensureSettingsWindow(void) {
 }
 @end
 
-void tt_settings_show(const char *hotkey, const char *output, int sounds, int trailing) {
+void tt_settings_show(const char *hotkey, const char *output, const char *model, int threads,
+                      int sounds, int trailing, int overlay) {
     @autoreleasepool {
+        // Copy the C strings now: the caller frees them before the block below runs.
+        NSString *hk = hotkey ? [NSString stringWithUTF8String:hotkey] : @"right_option";
+        NSString *out = output ? [NSString stringWithUTF8String:output] : @"paste";
+        NSString *mdl = model ? [NSString stringWithUTF8String:model] : @"parakeet-v2";
         dispatch_async(dispatch_get_main_queue(), ^{
             ensureSettingsWindow();
 
-            NSString *hk = hotkey ? [NSString stringWithUTF8String:hotkey] : @"right_option";
-            NSString *out = output ? [NSString stringWithUTF8String:output] : @"paste";
+            // Model: a hand-edited model_dir shows up as an extra "Custom" entry.
+            NSInteger customIdx = [gModelPop indexOfItemWithRepresentedObject:@"custom"];
+            if (customIdx >= 0) [gModelPop removeItemAtIndex:customIdx];
+            NSInteger mdlIdx = [gModelPop indexOfItemWithRepresentedObject:mdl];
+            if (mdlIdx < 0) {
+                [gModelPop addItemWithTitle:@"Custom (from config.json)"];
+                [[gModelPop lastItem] setRepresentedObject:@"custom"];
+                mdlIdx = [gModelPop numberOfItems] - 1;
+            }
+            [gModelPop selectItemAtIndex:mdlIdx];
+
+            NSString *th = [NSString stringWithFormat:@"%d", threads];
+            if ([gThreadsPop indexOfItemWithTitle:th] < 0) [gThreadsPop addItemWithTitle:th];
+            [gThreadsPop selectItemWithTitle:th];
+            [gOverlayChk setState:overlay ? NSControlStateValueOn : NSControlStateValueOff];
 
             NSInteger hkIdx = 0;
             for (NSInteger i = 0; i < [gHotkeyPop numberOfItems]; i++) {
@@ -385,6 +610,7 @@ void tt_set_status(int state, const char *label) {
             gItem.button.image = img;
             gItem.button.contentTintColor = tint;
             gStateItem.title = text;
+            overlayUpdate(state, text);
         });
     }
 }

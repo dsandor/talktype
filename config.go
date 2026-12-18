@@ -18,6 +18,7 @@ type Config struct {
 	Sounds        bool    `json:"sounds"`         // start/stop sounds
 	TrailingSpace bool    `json:"trailing_space"` // add a space so back-to-back dictations join nicely
 	MinSeconds    float64 `json:"min_seconds"`    // ignore clips shorter than this
+	Overlay       bool    `json:"overlay"`        // floating indicator while listening / transcribing
 }
 
 func defaultConfig() Config {
@@ -30,6 +31,7 @@ func defaultConfig() Config {
 		Sounds:        true,
 		TrailingSpace: true,
 		MinSeconds:    0.3,
+		Overlay:       true,
 	}
 }
 
