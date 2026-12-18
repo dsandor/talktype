@@ -67,8 +67,8 @@ USE
 
   Menu bar → Settings… for permissions status and hotkey.
 
-Models download on first install via ./install.sh (or see the README).
-This disk image is the app only.
+On first launch the default speech model downloads automatically
+(progress in the menu bar). Pick another model any time in Settings.
 
 https://github.com/dsandor/talktype
 """
