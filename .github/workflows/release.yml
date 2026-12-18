@@ -1,10 +1,8 @@
 name: Release
 
-# Automated macOS release: build + Developer ID sign + notarize on the self-hosted
-# Mac builder (same machine/keychain as OFGSS). No Apple secrets in GitHub — the
-# runner keychain holds the cert and notarytool profile.
+# Fully automated on GitHub-hosted macOS runners.
+# Apple credentials live only in repo Actions secrets (never in git).
 #
-# Trigger: push a version tag, or run manually.
 #   git tag v0.1.0 && git push origin v0.1.0
 
 on:
@@ -24,12 +22,16 @@ jobs:
   release:
     name: Build, notarize, publish
     if: github.repository == 'dsandor/talktype'
-    # Default labels match the DevSQL Mac builder. Override with repo variable RUNNER_MAC
-    # (JSON array string), e.g. ["self-hosted","macOS","ARM64","mac"]
-    runs-on: ${{ fromJSON(vars.RUNNER_MAC || '["self-hosted", "macOS", "ARM64", "mac"]') }}
+    runs-on: macos-14
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22.x"
 
       - name: Resolve version
         id: ver
@@ -51,8 +53,15 @@ jobs:
           echo "tag=v$V" >> "$GITHUB_OUTPUT"
 
       - name: Package, sign, notarize
+        env:
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
         run: |
           python3 scripts/package_mac.py \
+            --ci \
             --version "${{ steps.ver.outputs.version }}" \
             --require-notarize
 
@@ -85,16 +94,16 @@ jobs:
             echo "### Install"
             echo "1. Download **TalkType-${V}-macos.dmg**"
             echo "2. Drag TalkType into Applications"
-            echo "3. Open TalkType, grant Microphone, Input Monitoring, and Accessibility"
+            echo "3. Open TalkType → menu bar → **Settings…** and grant Microphone, Input Monitoring, Accessibility"
             echo "4. Quit from the menu bar and open again"
-            echo "5. Download a model once: clone the repo and run \`./install.sh\` (or copy models as in the README)"
+            echo "5. One-time model: \`git clone https://github.com/dsandor/talktype && cd talktype && ./install.sh\`"
             echo
             echo "### Checksums"
             echo '```'
             python3 -c "import json; m=json.load(open('${META}')); print(f\"dmg  sha256  {m['dmg_sha256']}\"); print(f\"zip  sha256  {m['zip_sha256']}\")"
             echo '```'
             echo
-            echo "Signed and notarized with Developer ID (DevSQL, LLC)."
+            echo "Developer ID signed and notarized (DevSQL, LLC)."
           } > "$NOTES"
 
           if gh release view "$TAG" >/dev/null 2>&1; then

@@ -42,25 +42,30 @@ The installer builds and signs the app (Developer ID when that cert is in your k
 
 ## Releases (maintainers)
 
-Signed, notarized builds are produced on the self-hosted Mac builder (no Apple secrets in GitHub — cert and notary profile live in the Mac keychain).
+Releases build on **GitHub-hosted `macos-14`** runners: sign + notarize + publish DMG/ZIP. Apple credentials are **GitHub Actions secrets only** (never committed).
+
+Required secrets (Settings → Secrets and variables → Actions):
+
+| Secret | Contents |
+|--------|----------|
+| `MACOS_P12_BASE64` | `base64 -i DeveloperID.p12` |
+| `MACOS_P12_PASSWORD` | `.p12` password |
+| `APPLE_API_KEY_P8` | App Store Connect API key PEM (`.p8` file contents) |
+| `APPLE_API_KEY_ID` | Key ID |
+| `APPLE_API_ISSUER_ID` | Issuer UUID |
 
 ```bash
-# one-time on the builder Mac (if not already stored for OFGSS):
-xcrun notarytool store-credentials talktype-notary \
-  --apple-id <Apple-ID> --team-id H9EXSXW38W \
-  --password <app-specific-password>
-
-# cut a release
 git tag v0.1.0
 git push origin v0.1.0
-# → GitHub Actions "Release" job → DMG + ZIP on the Releases page
+# → Actions “Release” → GitHub Release with notarized DMG + ZIP
 ```
 
-Local package only:
+Local package:
 
 ```bash
-python3 scripts/package_mac.py              # sign + notarize if profile exists
-python3 scripts/package_mac.py --no-sign    # ad-hoc (CI compile check)
+python3 scripts/package_mac.py              # keychain identity + notary profile if present
+python3 scripts/package_mac.py --no-sign    # ad-hoc (same as CI compile check)
+python3 scripts/package_mac.py --ci         # same path as Actions (needs env secrets)
 ```
 
 ## Configure

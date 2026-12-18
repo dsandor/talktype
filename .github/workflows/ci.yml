@@ -8,7 +8,6 @@ on:
 jobs:
   build:
     name: Build (macOS)
-    # Compile-only on GitHub-hosted macOS. Signing/notarization stay on the self-hosted release job.
     runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
