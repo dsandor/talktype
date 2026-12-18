@@ -115,8 +115,8 @@ $(printf "\033[1;32m✓ TalkType $VERSION installed and running\033[0m") (mic ic
 
 First run only — macOS will ask for three permissions. Allow all of them:
   • Microphone
-  • Input Monitoring   (to see the push-to-talk key)
-  • Accessibility      (to type into the focused app)
+  • Input Monitoring              (push-to-talk key)
+  • Device Control and Data Access  (insert text; under Privacy, not the Accessibility pane)
 Then quit TalkType from its menu bar icon and run:  open -a TalkType
 
 Use it: hold Right Option, speak, release. Double-tap for hands-free; tap to stop.

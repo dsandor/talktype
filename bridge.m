@@ -105,7 +105,7 @@ static void refreshPermissionUI(void) {
         [gPermNote setStringValue:@"All permissions look good. Hold your hotkey to dictate."];
         [gPermNote setTextColor:[NSColor secondaryLabelColor]];
     } else {
-        [gPermNote setStringValue:@"After granting permissions, quit TalkType from the menu bar and reopen it so they take effect."];
+        [gPermNote setStringValue:@"System Settings → Privacy: turn on Input Monitoring and Device Control and Data Access for TalkType, then quit TalkType from the menu bar and reopen it."];
         [gPermNote setTextColor:[NSColor systemOrangeColor]];
     }
 }
@@ -114,12 +114,12 @@ static NSView *permRow(NSString *title, NSTextField **statusOut, NSButton **btnO
     NSView *row = [[NSView alloc] initWithFrame:NSMakeRect(0, y, width, 28)];
 
     NSTextField *name = makeLabel(title, NO);
-    [name setFrame:NSMakeRect(0, 4, 140, 20)];
+    [name setFrame:NSMakeRect(0, 4, 168, 20)];
     [row addSubview:name];
     [name release];
 
     NSTextField *st = makeStatusLabel();
-    [st setFrame:NSMakeRect(150, 4, 130, 20)];
+    [st setFrame:NSMakeRect(172, 4, 110, 20)];
     [row addSubview:st];
     *statusOut = st;
 
@@ -172,7 +172,9 @@ static void ensureSettingsWindow(void) {
     [listenRow release];
     y -= 34;
 
-    NSView *axRow = permRow(@"Accessibility", &gAXStatus, &gAXBtn, @selector(permAX:), y, innerW);
+    // System Settings → Privacy calls this "Device Control and Data Access"
+    // (the top-level Accessibility pane is VoiceOver etc., not this).
+    NSView *axRow = permRow(@"Device Control", &gAXStatus, &gAXBtn, @selector(permAX:), y, innerW);
     [axRow setFrameOrigin:NSMakePoint(pad, y)];
     [content addSubview:axRow];
     [axRow release];
@@ -662,15 +664,18 @@ int tt_mic_status(void) {
 void tt_open_privacy_settings(const char *pane) {
     @autoreleasepool {
         // pane: Accessibility | ListenEvent | Microphone
+        // Prefer the Ventura+ System Settings URL first: the legacy
+        // com.apple.preference.security link often "opens" Settings without
+        // jumping to the right pane, which looks like Grant… did nothing.
         NSString *p = pane ? [NSString stringWithUTF8String:pane] : @"Accessibility";
-        NSString *urlStr = [NSString stringWithFormat:
-            @"x-apple.systempreferences:com.apple.preference.security?Privacy_%@", p];
-        NSURL *url = [NSURL URLWithString:urlStr];
-        if (![[NSWorkspace sharedWorkspace] openURL:url]) {
-            // macOS 13+ fallback deep link style
-            NSString *alt = [NSString stringWithFormat:
-                @"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_%@", p];
-            [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:alt]];
+        NSArray *urls = @[
+            [NSString stringWithFormat:
+                @"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_%@", p],
+            [NSString stringWithFormat:
+                @"x-apple.systempreferences:com.apple.preference.security?Privacy_%@", p],
+        ];
+        for (NSString *urlStr in urls) {
+            if ([[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:urlStr]]) break;
         }
     }
 }

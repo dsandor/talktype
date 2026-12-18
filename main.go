@@ -250,11 +250,11 @@ func (a *App) boot() {
 
 	// The tap fails until Input Monitoring is granted; keep retrying.
 	for !startHotkeyTap(hk.code, hk.mask) {
-		setStatus(stError, "Grant Input Monitoring + Accessibility, then relaunch")
+		setStatus(stError, "Grant Input Monitoring + Device Control, then relaunch")
 		time.Sleep(2 * time.Second)
 	}
 	if !accessibilityTrusted(false) {
-		log.Printf("warning: Accessibility not granted yet; text can't be inserted until it is")
+		log.Printf("warning: Device Control (Accessibility) not granted yet; text can't be inserted until it is")
 	}
 
 	go a.worker()

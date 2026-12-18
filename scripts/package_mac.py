@@ -55,10 +55,11 @@ INSTALL
   Drag TalkType into Applications, then open it from Applications
   (or Spotlight).
 
-FIRST RUN — grant these in System Settings → Privacy & Security:
+FIRST RUN — grant these in System Settings → Privacy:
   • Microphone
   • Input Monitoring
-  • Accessibility
+  • Device Control and Data Access
+    (not the top-level Accessibility pane — that is VoiceOver etc.)
   Then quit TalkType from the menu bar and open it again.
 
 USE

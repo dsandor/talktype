@@ -16,7 +16,7 @@ Push-to-talk dictation for macOS, written in Go. Hold a key, talk, let go. The t
 
 1. Download **TalkType-*-macos.dmg** from [Releases](https://github.com/dsandor/talktype/releases)
 2. Drag **TalkType** into Applications and open it
-3. Grant **Microphone**, **Input Monitoring**, and **Accessibility** (menu bar → **Settings…**)
+3. Grant **Microphone**, **Input Monitoring**, and **Device Control and Data Access** (menu bar → **Settings…**). In System Settings these live under **Privacy** — not the top-level Accessibility pane (that one is VoiceOver etc.).
 4. Quit from the menu bar and open TalkType again
 5. On first launch TalkType downloads the default speech model (Parakeet v2, several hundred MB). Progress shows in the menu bar and in the floating indicator. Pick a different model any time in **Settings…**
 
@@ -65,7 +65,7 @@ python3 scripts/package_mac.py --ci         # same path as Actions (needs env se
 
 Open **Settings…** from the menu bar icon to:
 
-- see **Microphone**, **Input Monitoring**, and **Accessibility** status (Granted ✓ or not)
+- see **Microphone**, **Input Monitoring**, and **Device Control** status (Granted ✓ or not)
 - click **Grant…** / **Open Settings** for each permission
 - pick a different **hotkey** and **output** mode (paste vs type)
 - pick the speech **model** (downloads on Save if it isn't on this Mac yet) and the number of inference **threads**
