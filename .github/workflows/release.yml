@@ -76,6 +76,23 @@ jobs:
             build/release.json
           if-no-files-found: error
 
+      - name: Ensure gh CLI
+        run: |
+          set -euo pipefail
+          if command -v gh >/dev/null 2>&1; then
+            gh --version
+            exit 0
+          fi
+          # Self-hosted Mac may not have gh on PATH; install a pinned binary.
+          ver=2.67.0
+          arch=macOS_arm64
+          curl -fsSL "https://github.com/cli/cli/releases/download/v${ver}/gh_${ver}_${arch}.zip" -o /tmp/gh.zip
+          unzip -o /tmp/gh.zip -d /tmp/gh-unpack
+          sudo mkdir -p /usr/local/bin
+          sudo cp "/tmp/gh-unpack/gh_${ver}_${arch}/bin/gh" /usr/local/bin/gh
+          sudo chmod +x /usr/local/bin/gh
+          gh --version
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
