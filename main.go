@@ -11,13 +11,16 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // version is overridden at link time: -ldflags "-X main.version=1.2.3"
-var version = "0.1.0"
+var version = "0.2.0"
 
 const (
 	tapThreshold    = 250 * time.Millisecond // shorter presses count as taps
@@ -77,32 +80,135 @@ func main() {
 }
 
 type App struct {
+	mu      sync.RWMutex // guards cfg
 	cfg     Config
 	cfgPath string
 	rec     *Recorder
-	stt     *Transcriber
 	jobs    chan []float32
+
+	sttMu   sync.Mutex // guards stt (held while transcribing and while swapping models)
+	stt     *Transcriber
+	loading atomic.Bool // a model is downloading or loading
 }
 
-// applySettings persists UI changes and updates the live hotkey tap.
-func (a *App) applySettings(hotkey, output string, sounds, trailing bool) error {
-	hk, ok := hotkeys[hotkey]
+// conf returns a snapshot of the current settings.
+func (a *App) conf() Config {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.cfg
+}
+
+// uiSettings is what the Settings window sends back on Save.
+type uiSettings struct {
+	Hotkey, Output, Model     string
+	Threads                   int
+	Sounds, Trailing, Overlay bool
+}
+
+// applySettings persists UI changes, updates the live hotkey tap, and swaps the
+// speech model in the background when the model or thread count changed.
+func (a *App) applySettings(s uiSettings) error {
+	hk, ok := hotkeys[s.Hotkey]
 	if !ok {
-		return fmt.Errorf("unknown hotkey %q", hotkey)
+		return fmt.Errorf("unknown hotkey %q", s.Hotkey)
 	}
-	if output != "paste" && output != "type" {
-		return fmt.Errorf("unknown output %q", output)
+	if s.Output != "paste" && s.Output != "type" {
+		return fmt.Errorf("unknown output %q", s.Output)
 	}
-	a.cfg.Hotkey = hotkey
-	a.cfg.Output = output
-	a.cfg.Sounds = sounds
-	a.cfg.TrailingSpace = trailing
-	if err := saveConfig(a.cfgPath, a.cfg); err != nil {
+	if s.Threads < 1 || s.Threads > 32 {
+		return fmt.Errorf("threads must be 1-32, got %d", s.Threads)
+	}
+
+	a.mu.Lock()
+	a.cfg.Hotkey = s.Hotkey
+	a.cfg.Output = s.Output
+	a.cfg.Sounds = s.Sounds
+	a.cfg.TrailingSpace = s.Trailing
+	a.cfg.Overlay = s.Overlay
+	cfg := a.cfg
+	a.mu.Unlock()
+	if err := saveConfig(a.cfgPath, cfg); err != nil {
 		return err
 	}
 	setHotkey(hk.code, hk.mask)
+	setOverlayEnabled(cfg.Overlay)
+
+	// Model / threads: only saved once the new model has actually loaded.
+	next := cfg
+	next.Threads = s.Threads
+	if spec, ok := modelByID(s.Model); ok && s.Model != currentModelID(cfg) {
+		next.Engine = spec.Engine
+		next.ModelDir = filepath.Join(modelsRoot(), spec.ID)
+	}
+	a.sttMu.Lock()
+	missing := a.stt == nil // startup load failed: saving retries it
+	a.sttMu.Unlock()
+	if missing || next.Engine != cfg.Engine || next.ModelDir != cfg.ModelDir || next.Threads != cfg.Threads {
+		if !a.loading.CompareAndSwap(false, true) {
+			return fmt.Errorf("a model is still loading; change the model again once it finishes")
+		}
+		go a.switchModel(next)
+		return nil
+	}
 	a.ready()
 	return nil
+}
+
+// loadModel downloads the model if it's a known one that isn't on disk yet, then loads it.
+func (a *App) loadModel(cfg Config) (*Transcriber, error) {
+	dir := expandHome(cfg.ModelDir)
+	if !modelPresent(dir) {
+		spec, ok := modelByID(filepath.Base(dir))
+		if !ok {
+			return nil, fmt.Errorf("no model in %s", dir)
+		}
+		log.Printf("downloading %s to %s", spec.ID, dir)
+		err := downloadModel(spec, dir, func(done, total int64) {
+			if total > 0 {
+				setStatus(stBusy, fmt.Sprintf("Downloading %s… %d%%", spec.Label, done*100/total))
+			} else {
+				setStatus(stBusy, fmt.Sprintf("Downloading %s… %d MB", spec.Label, done>>20))
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	setStatus(stBusy, "Loading model…")
+	start := time.Now()
+	stt, err := NewTranscriber(cfg)
+	if err != nil {
+		return nil, err
+	}
+	log.Printf("model loaded in %s (%s, %s, %d threads)", time.Since(start).Round(time.Millisecond), cfg.Engine, dir, cfg.Threads)
+	return stt, nil
+}
+
+// switchModel loads next's model and, only if that works, makes it current.
+// The previous model keeps serving dictations until the swap. Caller sets a.loading.
+func (a *App) switchModel(next Config) {
+	stt, err := a.loadModel(next)
+	a.loading.Store(false)
+	if err != nil {
+		a.fail("Couldn't switch model (still using the previous one)", err)
+		return
+	}
+	a.sttMu.Lock()
+	old := a.stt
+	a.stt = stt
+	a.sttMu.Unlock()
+	if old != nil {
+		old.Close()
+	}
+
+	a.mu.Lock()
+	a.cfg.Engine, a.cfg.ModelDir, a.cfg.Threads = next.Engine, next.ModelDir, next.Threads
+	cfg := a.cfg
+	a.mu.Unlock()
+	if err := saveConfig(a.cfgPath, cfg); err != nil {
+		log.Printf("settings: %v", err)
+	}
+	a.ready()
 }
 
 func (a *App) fail(msg string, err error) {
@@ -122,15 +228,18 @@ func (a *App) boot() {
 	inputMonitoringOK(true)
 	accessibilityTrusted(true)
 
-	setStatus(stBusy, "Loading model…")
-	start := time.Now()
-	stt, err := NewTranscriber(a.cfg)
+	setOverlayEnabled(a.cfg.Overlay)
+	a.loading.Store(true)
+	stt, err := a.loadModel(a.conf())
+	a.loading.Store(false)
 	if err != nil {
-		a.fail("Model failed to load", err)
-		return
+		// Keep going: the hotkey and Settings still work, and picking a model
+		// in Settings retries the download.
+		a.fail("Model failed to load — pick one in Settings", err)
 	}
+	a.sttMu.Lock()
 	a.stt = stt
-	log.Printf("model loaded in %s (%s, %s)", time.Since(start).Round(time.Millisecond), a.cfg.Engine, expandHome(a.cfg.ModelDir))
+	a.sttMu.Unlock()
 
 	rec, err := NewRecorder()
 	if err != nil {
@@ -149,13 +258,18 @@ func (a *App) boot() {
 	}
 
 	go a.worker()
-	a.ready()
-	log.Printf("ready — hold %s to talk", a.cfg.Hotkey)
+	if stt != nil {
+		a.ready()
+		log.Printf("ready — hold %s to talk", a.cfg.Hotkey)
+	}
 	a.loop()
 }
 
 func (a *App) ready() {
-	setStatus(stIdle, "Ready — hold "+strings.ReplaceAll(a.cfg.Hotkey, "_", " ")+" to talk")
+	if a.loading.Load() {
+		return // keep the download / loading status on screen
+	}
+	setStatus(stIdle, "Ready — hold "+strings.ReplaceAll(a.conf().Hotkey, "_", " ")+" to talk")
 }
 
 // loop is the push-to-talk state machine.
@@ -166,10 +280,11 @@ func (a *App) loop() {
 	stop := func(keep bool) {
 		samples := a.rec.Stop()
 		recording, locked = false, false
-		if a.cfg.Sounds {
+		cfg := a.conf()
+		if cfg.Sounds {
 			playSound("Pop")
 		}
-		if keep && float64(len(samples))/sampleRate >= a.cfg.MinSeconds {
+		if keep && float64(len(samples))/sampleRate >= cfg.MinSeconds {
 			a.jobs <- samples
 		} else {
 			a.ready()
@@ -192,7 +307,7 @@ func (a *App) loop() {
 			}
 			recording, pressedAt = true, time.Now()
 			setStatus(stRecording, "Listening…")
-			if a.cfg.Sounds {
+			if a.conf().Sounds {
 				playSound("Tink")
 			}
 
@@ -230,13 +345,21 @@ func (a *App) worker() {
 	for samples := range a.jobs {
 		setStatus(stBusy, "Transcribing…")
 		t0 := time.Now()
+		a.sttMu.Lock()
+		if a.stt == nil {
+			a.sttMu.Unlock()
+			setStatus(stError, "No speech model loaded — pick one in Settings")
+			continue
+		}
 		text := cleanup(a.stt.Transcribe(samples))
+		a.sttMu.Unlock()
+		cfg := a.conf()
 		log.Printf("%.1fs audio → %s: %q", float64(len(samples))/sampleRate, time.Since(t0).Round(time.Millisecond), text)
 		if text != "" {
-			if a.cfg.TrailingSpace {
+			if cfg.TrailingSpace {
 				text += " "
 			}
-			if a.cfg.Output == "type" {
+			if cfg.Output == "type" {
 				typeText(text)
 			} else {
 				pasteText(text, 400)

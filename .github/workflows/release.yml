@@ -1,9 +1,10 @@
 name: Release
 
-# Fully automated on GitHub-hosted macOS runners.
+# Sign + notarize on the self-hosted Mac (same labels as nodepool MacMini-2).
+# Override with repository variable RUNNER_MAC (e.g. '"macos-latest"').
 # Apple credentials live only in repo Actions secrets (never in git).
 #
-#   git tag v0.1.0 && git push origin v0.1.0
+#   git tag v0.2.0 && git push origin v0.2.0
 
 on:
   push:
@@ -22,7 +23,7 @@ jobs:
   release:
     name: Build, notarize, publish
     if: github.repository == 'dsandor/talktype'
-    runs-on: macos-latest
+    runs-on: ${{ fromJSON(vars.RUNNER_MAC || '["self-hosted","macOS","ARM64","mac"]') }}
     timeout-minutes: 60
     steps:
       - name: Checkout
@@ -96,7 +97,7 @@ jobs:
             echo "2. Drag TalkType into Applications"
             echo "3. Open TalkType → menu bar → **Settings…** and grant Microphone, Input Monitoring, Accessibility"
             echo "4. Quit from the menu bar and open again"
-            echo "5. One-time model: \`git clone https://github.com/dsandor/talktype && cd talktype && ./install.sh\`"
+            echo "5. On first launch the default speech model downloads automatically (progress in the menu bar)."
             echo
             echo "### Checksums"
             echo '```'

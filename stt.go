@@ -20,7 +20,7 @@ type Transcriber struct {
 func NewTranscriber(cfg Config) (*Transcriber, error) {
 	dir := expandHome(cfg.ModelDir)
 	if _, err := os.Stat(dir); err != nil {
-		return nil, fmt.Errorf("model dir %s not found (run install.sh)", dir)
+		return nil, fmt.Errorf("model dir %s not found", dir)
 	}
 
 	c := sherpa.OfflineRecognizerConfig{}
@@ -74,6 +74,9 @@ func NewTranscriber(cfg Config) (*Transcriber, error) {
 func (t *Transcriber) Transcribe(samples []float32) string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.r == nil {
+		return ""
+	}
 	s := sherpa.NewOfflineStream(t.r)
 	defer sherpa.DeleteOfflineStream(s)
 	s.AcceptWaveform(sampleRate, samples)
@@ -81,7 +84,14 @@ func (t *Transcriber) Transcribe(samples []float32) string {
 	return strings.TrimSpace(s.GetResult().Text)
 }
 
-func (t *Transcriber) Close() { sherpa.DeleteOfflineRecognizer(t.r) }
+func (t *Transcriber) Close() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.r != nil {
+		sherpa.DeleteOfflineRecognizer(t.r)
+		t.r = nil
+	}
+}
 
 // find returns the best match for pattern in dir, preferring int8 files.
 func find(dir, pattern string) (string, error) {
