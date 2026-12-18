@@ -10,25 +10,58 @@ Push-to-talk dictation for macOS, written in Go. Hold a key, talk, let go. The t
 
 ## Install
 
-Requirements: macOS 11 or later, Xcode Command Line Tools and Go 1.22 or later. The installer installs Go with Homebrew if it's missing.
+### From a GitHub Release (recommended)
+
+1. Download **TalkType-*-macos.dmg** from [Releases](https://github.com/dsandor/talktype/releases)
+2. Drag **TalkType** into Applications and open it
+3. Grant **Microphone**, **Input Monitoring**, and **Accessibility** (menu bar → **Settings…**)
+4. Quit from the menu bar and open TalkType again
+5. One-time model download (several hundred MB):
 
 ```bash
-git clone <your repo> talktype && cd talktype
+git clone https://github.com/dsandor/talktype.git && cd talktype
 ./install.sh                 # English (Parakeet v2), recommended
 # ./install.sh parakeet-v3   # 25 European languages
 # ./install.sh whisper-turbo # 99 languages, slower
 ```
 
-The installer:
+`install.sh` also rebuilds from source if you prefer that path end-to-end.
 
-1. builds the binary
-2. packages `~/Applications/TalkType.app`, bundling its dylibs and signing it ad hoc
-3. downloads the model into `~/Library/Application Support/TalkType/models/`
-4. sets up launch at login and starts the app
+### From source
 
-**First run:** allow **Microphone**, **Input Monitoring** and **Accessibility** when macOS asks. Then quit TalkType from the menu bar and reopen it with `open -a TalkType`. The key tap only attaches after a relaunch.
+Requirements: macOS 11+, Xcode Command Line Tools, Go 1.22+, Python 3.
 
-> Rebuilding with an ad-hoc signature resets these permissions. The installer clears the stale grants, so you just allow them again. To keep them across rebuilds, sign with a stable identity: `SIGN_IDENTITY="Apple Development: Your Name (TEAMID)" ./install.sh`.
+```bash
+git clone https://github.com/dsandor/talktype.git && cd talktype
+./install.sh
+```
+
+The installer builds and signs the app (Developer ID when that cert is in your keychain, otherwise ad-hoc), installs to `~/Applications/TalkType.app`, downloads the model, and sets login launch.
+
+**First run:** allow the three permissions, then quit and reopen. Ad-hoc rebuilds reset TCC grants; Developer ID keeps them across updates.
+
+## Releases (maintainers)
+
+Signed, notarized builds are produced on the self-hosted Mac builder (no Apple secrets in GitHub — cert and notary profile live in the Mac keychain).
+
+```bash
+# one-time on the builder Mac (if not already stored for OFGSS):
+xcrun notarytool store-credentials talktype-notary \
+  --apple-id <Apple-ID> --team-id H9EXSXW38W \
+  --password <app-specific-password>
+
+# cut a release
+git tag v0.1.0
+git push origin v0.1.0
+# → GitHub Actions "Release" job → DMG + ZIP on the Releases page
+```
+
+Local package only:
+
+```bash
+python3 scripts/package_mac.py              # sign + notarize if profile exists
+python3 scripts/package_mac.py --no-sign    # ad-hoc (CI compile check)
+```
 
 ## Configure
 
@@ -76,8 +109,10 @@ tail -f ~/Library/Logs/TalkType.log
 | `main.go` | push-to-talk state machine and the transcription worker |
 | `audio.go` | 16 kHz mono capture through miniaudio (malgo). The mic is only live while you hold the key. |
 | `stt.go` | sherpa-onnx offline recognizer for Parakeet or Whisper, with a warm-up at startup |
-| `bridge.m` | Cocoa menu bar, CGEventTap hotkey, clipboard paste and unicode typing |
+| `bridge.m` | Cocoa menu bar, settings window, CGEventTap hotkey, clipboard paste and unicode typing |
 | `config.go` | config file and hotkey keycode table |
+| `scripts/package_mac.py` | build `.app`, Developer ID sign, notarize, DMG/ZIP |
+| `.github/workflows/release.yml` | tag `v*` → signed GitHub Release |
 
 ## Notes and limits
 

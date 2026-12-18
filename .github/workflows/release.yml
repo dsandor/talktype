@@ -1,0 +1,107 @@
+name: Release
+
+# Automated macOS release: build + Developer ID sign + notarize on the self-hosted
+# Mac builder (same machine/keychain as OFGSS). No Apple secrets in GitHub — the
+# runner keychain holds the cert and notarytool profile.
+#
+# Trigger: push a version tag, or run manually.
+#   git tag v0.1.0 && git push origin v0.1.0
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without v prefix (e.g. 0.1.1). Ignored for tag pushes."
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build, notarize, publish
+    if: github.repository == 'dsandor/talktype'
+    # Default labels match the DevSQL Mac builder. Override with repo variable RUNNER_MAC
+    # (JSON array string), e.g. ["self-hosted","macOS","ARM64","mac"]
+    runs-on: ${{ fromJSON(vars.RUNNER_MAC || '["self-hosted", "macOS", "ARM64", "mac"]') }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            V="${{ inputs.version }}"
+            V="${V#v}"
+          else
+            echo "Set a v* tag or workflow_dispatch version input" >&2
+            exit 1
+          fi
+          if [[ ! "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "Invalid version: $V" >&2
+            exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+
+      - name: Package, sign, notarize
+        run: |
+          python3 scripts/package_mac.py \
+            --version "${{ steps.ver.outputs.version }}" \
+            --require-notarize
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: TalkType-${{ steps.ver.outputs.version }}-macos
+          path: |
+            build/TalkType-${{ steps.ver.outputs.version }}-macos.dmg
+            build/TalkType-${{ steps.ver.outputs.version }}-macos.zip
+            build/release.json
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          V="${{ steps.ver.outputs.version }}"
+          TAG="${{ steps.ver.outputs.tag }}"
+          DMG="build/TalkType-${V}-macos.dmg"
+          ZIP="build/TalkType-${V}-macos.zip"
+          META="build/release.json"
+          NOTES="$(mktemp)"
+          {
+            echo "## TalkType ${V}"
+            echo
+            echo "Push-to-talk dictation for macOS (local speech-to-text, no cloud)."
+            echo
+            echo "### Install"
+            echo "1. Download **TalkType-${V}-macos.dmg**"
+            echo "2. Drag TalkType into Applications"
+            echo "3. Open TalkType, grant Microphone, Input Monitoring, and Accessibility"
+            echo "4. Quit from the menu bar and open again"
+            echo "5. Download a model once: clone the repo and run \`./install.sh\` (or copy models as in the README)"
+            echo
+            echo "### Checksums"
+            echo '```'
+            python3 -c "import json; m=json.load(open('${META}')); print(f\"dmg  sha256  {m['dmg_sha256']}\"); print(f\"zip  sha256  {m['zip_sha256']}\")"
+            echo '```'
+            echo
+            echo "Signed and notarized with Developer ID (DevSQL, LLC)."
+          } > "$NOTES"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG" "$ZIP" "$META" --clobber
+            gh release edit "$TAG" --notes-file "$NOTES"
+          else
+            gh release create "$TAG" "$DMG" "$ZIP" "$META" \
+              --title "TalkType ${V}" \
+              --notes-file "$NOTES"
+          fi

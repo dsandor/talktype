@@ -16,7 +16,8 @@ import (
 	"time"
 )
 
-const version = "0.1.0"
+// version is overridden at link time: -ldflags "-X main.version=1.2.3"
+var version = "0.1.0"
 
 const (
 	tapThreshold    = 250 * time.Millisecond // shorter presses count as taps

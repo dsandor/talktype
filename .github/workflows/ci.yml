@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    name: Build (macOS)
+    # Compile-only on GitHub-hosted macOS. Signing/notarization stay on the self-hosted release job.
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22.x"
+
+      - name: Build app (ad-hoc)
+        run: python3 scripts/package_mac.py --no-sign
+
+      - name: Version check
+        run: ./build/TalkType.app/Contents/MacOS/talktype -version

@@ -1,31 +1,28 @@
 #!/usr/bin/env bash
-# TalkType installer — builds the app, downloads a speech model, starts it at login.
+# TalkType installer — packages the app, downloads a speech model, starts it at login.
 #
 #   ./install.sh                  # Parakeet TDT v2 (English, fastest + most accurate)
 #   ./install.sh parakeet-v3      # Parakeet TDT v3 (25 European languages)
 #   ./install.sh whisper-turbo    # Whisper large-v3-turbo (99 languages, slower)
 #
-# Optional env: SIGN_IDENTITY="Apple Development: You (XXXX)" keeps permissions across rebuilds.
+# Optional env:
+#   SIGN_IDENTITY="Developer ID Application: …"  # default: Developer ID if present, else ad-hoc
+#   TALKTYPE_MODEL=parakeet-v2
 set -euo pipefail
 
 MODEL="${1:-${TALKTYPE_MODEL:-parakeet-v2}}"
 APP_NAME="TalkType"
 BUNDLE_ID="com.talktype.app"
-SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 APP_DIR="$HOME/Applications/$APP_NAME.app"
 SUPPORT="$HOME/Library/Application Support/TalkType"
 AGENT="$HOME/Library/LaunchAgents/$BUNDLE_ID.plist"
 ROOT="$(cd "$(dirname "$0")" && pwd)"
+STAGE="$ROOT/build/$APP_NAME.app"
 
 say() { printf "\033[1;34m==>\033[0m %s\n" "$*"; }
 die() { printf "\033[1;31merror:\033[0m %s\n" "$*" >&2; exit 1; }
 
 [[ "$(uname)" == "Darwin" ]] || die "TalkType is macOS-only."
-case "$(uname -m)" in
-  arm64)  LIBARCH=aarch64-apple-darwin ;;
-  x86_64) LIBARCH=x86_64-apple-darwin ;;
-  *) die "Unsupported CPU: $(uname -m)" ;;
-esac
 
 case "$MODEL" in
   parakeet-v2)   ENGINE=parakeet; TARBALL=sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8 ;;
@@ -44,58 +41,31 @@ if ! command -v go >/dev/null 2>&1; then
   say "Installing Go with Homebrew"
   brew install go
 fi
+command -v python3 >/dev/null 2>&1 || die "python3 is required"
 
-# -------------------------------------------------------------------- build
+# -------------------------------------------------------------------- package
 say "Building TalkType"
 cd "$ROOT"
-go mod tidy
-CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o build/talktype .
-VERSION="$(./build/talktype -version | awk '{print $2}')"
-
-LIBDIR="$(go list -m -f '{{.Dir}}' github.com/k2-fsa/sherpa-onnx-go-macos)/lib/$LIBARCH"
-STAGE="$ROOT/build/$APP_NAME.app"
-rm -rf "$STAGE"
-mkdir -p "$STAGE/Contents/MacOS" "$STAGE/Contents/Frameworks"
-cp build/talktype "$STAGE/Contents/MacOS/talktype"
-cp "$LIBDIR/libsherpa-onnx-c-api.dylib" "$LIBDIR/libonnxruntime.dylib" "$STAGE/Contents/Frameworks/"
-chmod -R u+w "$STAGE"
-
-# Point the binary at the bundled dylibs instead of the Go module cache.
-BIN="$STAGE/Contents/MacOS/talktype"
-otool -l "$BIN" | awk '/LC_RPATH/{getline; getline; print $2}' | while read -r rp; do
-  install_name_tool -delete_rpath "$rp" "$BIN" 2>/dev/null || true
-done
-install_name_tool -add_rpath "@executable_path/../Frameworks" "$BIN"
-
-cat > "$STAGE/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleExecutable</key><string>talktype</string>
-  <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-  <key>CFBundleName</key><string>$APP_NAME</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>$VERSION</string>
-  <key>CFBundleVersion</key><string>$VERSION</string>
-  <key>LSMinimumSystemVersion</key><string>11.0</string>
-  <key>LSUIElement</key><true/>
-  <key>NSMicrophoneUsageDescription</key>
-  <string>TalkType listens only while you hold the hotkey and turns your speech into text on this Mac.</string>
-</dict>
-</plist>
-PLIST
-
-say "Signing (identity: $SIGN_IDENTITY)"
-codesign --force --sign "$SIGN_IDENTITY" "$STAGE/Contents/Frameworks/"*.dylib
-codesign --force --sign "$SIGN_IDENTITY" --identifier "$BUNDLE_ID" "$STAGE"
+PKG_ARGS=()
+if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+  if [[ "$SIGN_IDENTITY" == "-" ]]; then
+    PKG_ARGS+=(--no-sign)
+  else
+    PKG_ARGS+=(--identity "$SIGN_IDENTITY")
+  fi
+elif ! security find-identity -v -p codesigning 2>/dev/null | grep -q "Developer ID Application: DevSQL, LLC"; then
+  PKG_ARGS+=(--no-sign)
+fi
+python3 scripts/package_mac.py "${PKG_ARGS[@]}"
+[[ -d "$STAGE" ]] || die "package failed: $STAGE missing"
+VERSION="$("$STAGE/Contents/MacOS/talktype" -version | awk '{print $2}')"
 
 # ------------------------------------------------------------------ install
 say "Installing to $APP_DIR"
 launchctl bootout "gui/$(id -u)/$BUNDLE_ID" >/dev/null 2>&1 || true
 pkill -x talktype >/dev/null 2>&1 || true
-if [[ -d "$APP_DIR" && "$SIGN_IDENTITY" == "-" ]]; then
-  # Ad-hoc signatures change every build, so old grants go stale. Reset them for a clean prompt.
+# Ad-hoc signatures change every build, so old grants go stale.
+if codesign -dv "$STAGE" 2>&1 | grep -q 'Signature=adhoc'; then
   tccutil reset Accessibility "$BUNDLE_ID" >/dev/null 2>&1 || true
   tccutil reset ListenEvent "$BUNDLE_ID" >/dev/null 2>&1 || true
 fi
@@ -116,7 +86,6 @@ if [[ ! -f "$MODEL_DIR/.complete" ]]; then
   rm -rf "$MODEL_DIR"
   mv "$TMP/$TARBALL" "$MODEL_DIR"
   rm -rf "$MODEL_DIR/test_wavs"
-  # Keep only the int8 weights when present (they're what TalkType loads).
   if compgen -G "$MODEL_DIR/*int8*.onnx" >/dev/null; then
     find "$MODEL_DIR" -maxdepth 1 \( -name '*.onnx' -o -name '*.weights' \) ! -name '*int8*' -delete
   fi
@@ -142,7 +111,7 @@ launchctl bootstrap "gui/$(id -u)" "$AGENT" 2>/dev/null || open -g -a "$APP_DIR"
 
 cat <<EOF
 
-$(printf "\033[1;32m✓ TalkType installed and running\033[0m") (mic icon in the menu bar)
+$(printf "\033[1;32m✓ TalkType $VERSION installed and running\033[0m") (mic icon in the menu bar)
 
 First run only — macOS will ask for three permissions. Allow all of them:
   • Microphone
@@ -151,5 +120,6 @@ First run only — macOS will ask for three permissions. Allow all of them:
 Then quit TalkType from its menu bar icon and run:  open -a TalkType
 
 Use it: hold Right Option, speak, release. Double-tap for hands-free; tap to stop.
+Menu bar → Settings… for permissions and hotkey.
 Config: $SUPPORT/config.json    Log: ~/Library/Logs/TalkType.log
 EOF

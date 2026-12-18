@@ -2,6 +2,9 @@
 build/
 *.app/
 bootstrap
+*.dmg
+*.zip
+release.json
 
 # Go
 *.exe
