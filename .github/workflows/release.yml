@@ -22,7 +22,7 @@ jobs:
   release:
     name: Build, notarize, publish
     if: github.repository == 'dsandor/talktype'
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 60
     steps:
       - name: Checkout
